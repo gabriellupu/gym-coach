@@ -1,9 +1,12 @@
 import * as THREE from 'three';
 import { animFor, sample, type Anim, type Ctx } from './anims';
 import { HumanBody } from './human';
-import { DIM, solve, type Pose, type Solved } from './rig';
+import { DIM, mix, pinLimb, solve, type Pose, type Solved } from './rig';
 
 const UP = new THREE.Vector3(0, 1, 0);
+const RAD = Math.PI / 180;
+/** Cycles per second of the standing-easy loop. */
+export const IDLE_RATE = 0.16;
 
 /**
  * A pictogram stickman: one bright line per bone, drawn unlit so it reads at a
@@ -92,6 +95,11 @@ export class Figure {
   private from: Pose | null = null;
   private blend = 1;
   private exId = '';
+  private cycles = 0;
+  private clock = 0;
+  private look = { yaw: 0, pitch: 0 };
+  /** Where the trainee's eyes are (world space): the coach looks at them while idling or gesturing. */
+  gaze: THREE.Vector3 | null = null;
 
   constructor(
     private ctx: Ctx,
@@ -149,6 +157,7 @@ export class Figure {
     this.anim = animFor(id, this.ctx);
     this.rate = rate;
     this.phase = 0;
+    this.cycles = 0;
   }
 
   private current(): Pose {
@@ -156,13 +165,41 @@ export class Figure {
   }
 
   update(dt: number) {
-    this.phase = (this.phase + dt * this.rate) % 1;
+    const next = this.phase + dt * this.rate;
+    this.cycles += Math.floor(next);
+    this.phase = next % 1;
+    // A greeting or a cheer is over after a few beats: settle back to standing easy.
+    if (this.anim.loops && this.cycles >= this.anim.loops) this.play('idle', IDLE_RATE);
     let pose = this.current();
     if (this.from && this.blend < 1) {
       this.blend = Math.min(1, this.blend + dt / 0.55);
       pose = blendPose(this.from, pose, this.blend * this.blend * (3 - 2 * this.blend));
     }
-    this.apply(pose);
+    this.apply(this.alive(pose, dt));
+  }
+
+  /** The things a body does on its own: breathing, and keeping eye contact. */
+  private alive(pose: Pose, dt: number): Pose {
+    this.clock += dt;
+    const breath = Math.sin(this.clock * 1.7) * (this.anim.look ? 0.9 : 0.5);
+    let yaw = 0, pitch = 0;
+    if (this.gaze && this.anim.look && this.solved) {
+      const d = this.group.worldToLocal(this.gaze.clone()).sub(this.solved.head).applyQuaternion(this.solved.chestQ.clone().invert());
+      yaw = THREE.MathUtils.clamp(Math.atan2(d.x, d.z) / RAD, -65, 65);
+      pitch = THREE.MathUtils.clamp(-Math.atan2(d.y, Math.hypot(d.x, d.z)) / RAD, -30, 35) - (pose.head ?? 0);
+      yaw += Math.sin(this.clock * 0.43) * 2 + Math.sin(this.clock * 0.19 + 1) * 2;
+    }
+    // The head turns toward someone with a little lag, never snapping.
+    const k = 1 - Math.exp(-dt * 5);
+    this.look.yaw += (yaw - this.look.yaw) * k;
+    this.look.pitch += (pitch - this.look.pitch) * k;
+    return {
+      ...pose,
+      spine: (pose.spine ?? 0) - breath * 0.4,
+      chest: (pose.chest ?? 0) - breath,
+      head: (pose.head ?? 0) + breath * 1.4 + this.look.pitch,
+      headYaw: (pose.headYaw ?? 0) + this.look.yaw,
+    };
   }
 
   setOpacity(o: number) {
@@ -184,19 +221,29 @@ export class Figure {
 
   apply(pose: Pose) {
     const s = (this.solved = solve(pose));
-    if (this.human) {
-      this.human.setGrip(this.anim.db || this.anim.grip ? 1 : 0);
-      this.human.draw(s);
-    } else this.stick.draw(s);
-
+    // Whatever he holds decides how the hands turn: wrap them round the handle or the bar.
     const mode = this.anim.db;
+    const ax = this.anim.dbAxis ?? 'x';
     const axis = new THREE.Vector3();
+    for (let i = 0; i < 2; i++) {
+      const holds = this.anim.grip || mode === 'pair' || mode === 'one' || (mode === 'right' && i === 1);
+      if (!holds) continue;
+      s.grip[i] ??= mode === 'one' ? 0.55 : 1;
+      if (s.palm[i] || mode === 'one' || ax === 'arm') continue;
+      const fore = s.ha[i].clone().sub(s.el[i]).normalize();
+      axis.set(ax === 'x' ? 1 : 0, ax === 'y' ? 1 : 0, ax === 'z' ? 1 : 0).applyQuaternion(s.chestQ);
+      // Across the chest: overhand or underhand. Any other way: palms facing each other.
+      const palm = axis.clone().cross(fore).multiplyScalar(ax === 'x' ? (this.anim.under ? -1 : 1) : i === 0 ? -1 : 1);
+      if (palm.lengthSq() > 0.05) s.palm[i] = palm.normalize();
+    }
+    if (this.human) this.human.draw(s);
+    else this.stick.draw(s);
+
     this.dumbbells.forEach((g, i) => {
       g.visible = mode === 'pair' || (mode === 'one' && i === 0) || (mode === 'right' && i === 1);
       if (!g.visible) return;
       const grip = s.ha[i].clone().lerp(s.tip[i], 0.75);
       if (mode === 'one') grip.lerp(s.ha[1].clone().lerp(s.tip[1], 0.75), 0.5);
-      const ax = this.anim.dbAxis ?? 'x';
       if (ax === 'arm') axis.subVectors(s.tip[i], s.el[i]).normalize();
       else axis.set(ax === 'x' ? 1 : 0, ax === 'y' ? 1 : 0, ax === 'z' ? 1 : 0).applyQuaternion(s.chestQ);
       if (mode === 'one' && ax === 'arm') grip.addScaledVector(axis, 0.07);
@@ -216,11 +263,16 @@ export class Figure {
 
 /** A field-wise mix between two poses; reads fine for the half second a transition takes. */
 function blendPose(a: Pose, b: Pose, t: number): Pose {
-  // Limbs posed differently (angles vs targets) can't be mixed: switch them at the midpoint.
-  const limb = (x: Pose['armL'], y: Pose['armL']) => {
+  // Limbs posed differently (angles vs targets) can't be mixed as they are: pin both ends to
+  // where the hand / foot actually is, so it travels there instead of jumping halfway.
+  const limb = (key: 'armL' | 'armR' | 'legL' | 'legR') => {
+    let x = a[key], y = b[key];
     if (!x || !y) return t < 0.5 ? x : y;
-    const same = !!x.to === !!y.to && !!x.at === !!y.at;
-    return same ? mixLimb(x, y, t) : t < 0.5 ? x : y;
+    if (!!x.to !== !!y.to || !!x.at !== !!y.at) {
+      x = pinLimb(a, key);
+      y = pinLimb(b, key);
+    }
+    return mix(x, y, t);
   };
   const n = (x = 0, y = 0) => x + (y - x) * t;
   const fa = a.frame ?? {}, fb = b.frame ?? {};
@@ -229,17 +281,11 @@ function blendPose(a: Pose, b: Pose, t: number): Pose {
     frame: { x: n(fa.x, fb.x), z: n(fa.z, fb.z), yaw: n(fa.yaw, fb.yaw) },
     pitch: n(a.pitch, b.pitch), yaw: n(a.yaw, b.yaw), roll: n(a.roll, b.roll), spine: n(a.spine, b.spine), chest: n(a.chest, b.chest),
     side: n(a.side, b.side), twist: n(a.twist, b.twist), head: n(a.head, b.head), headYaw: n(a.headYaw, b.headYaw),
-    armL: limb(a.armL, b.armL), armR: limb(a.armR, b.armR), legL: limb(a.legL, b.legL), legR: limb(a.legR, b.legR),
+    armL: limb('armL'), armR: limb('armR'), legL: limb('legL'), legR: limb('legR'),
     footL: t < 0.5 ? a.footL : b.footL, footR: t < 0.5 ? a.footR : b.footR,
     ground: a.ground !== undefined && b.ground !== undefined ? n(a.ground, b.ground) : t < 0.5 ? a.ground : b.ground,
   };
 }
-function mixLimb(x: NonNullable<Pose['armL']>, y: NonNullable<Pose['armL']>, t: number) {
-  const n = (p = 0, q = 0) => p + (q - p) * t;
-  const v3 = (p?: [number, number, number], q?: [number, number, number]) => (p && q ? ([n(p[0], q[0]), n(p[1], q[1]), n(p[2], q[2])] as [number, number, number]) : (p ?? q));
-  return { raise: n(x.raise, y.raise), out: n(x.out, y.out), twist: n(x.twist, y.twist), bend: n(x.bend, y.bend), to: v3(x.to, y.to), at: v3(x.at, y.at), pole: v3(x.pole, y.pole) };
-}
-
 export function makeDumbbell(): THREE.Group {
   const g = new THREE.Group();
   const iron = new THREE.MeshStandardMaterial({ color: 0x2b3140, roughness: 0.45, metalness: 0.5 });

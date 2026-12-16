@@ -31,6 +31,14 @@ export interface Limb {
   at?: T3;
   /** Which way the elbow/knee points, same frame as the target. */
   pole?: T3;
+  /**
+   * Hands only. Which way the palm faces and the fingers point (stage frame with `to`,
+   * chest frame otherwise). Left out, the hand continues the forearm in its natural roll.
+   */
+  palm?: T3;
+  fingers?: T3;
+  /** Finger curl, 0 open .. 1 fist. Left out: relaxed, or closed when holding something. */
+  grip?: number;
 }
 
 export interface Pose {
@@ -65,6 +73,8 @@ export interface Solved {
   hipsQ: Quaternion; spineQ: Quaternion; chestQ: Quaternion; headQ: Quaternion;
   sh: [Vector3, Vector3]; el: [Vector3, Vector3]; ha: [Vector3, Vector3]; tip: [Vector3, Vector3];
   hip: [Vector3, Vector3]; kn: [Vector3, Vector3]; an: [Vector3, Vector3]; toe: [Vector3, Vector3];
+  /** Requested hand orientation and finger curl per side, where the pose (or a held handle) asks for one. */
+  palm: [Vector3 | null, Vector3 | null]; fingers: [Vector3 | null, Vector3 | null]; grip: [number | undefined, number | undefined];
 }
 
 const RAD = Math.PI / 180;
@@ -105,6 +115,7 @@ export function solve(p: Pose): Solved {
     hips, waist, chest, neck, head, hipsQ, spineQ, chestQ, headQ,
     sh: [new Vector3(), new Vector3()], el: [new Vector3(), new Vector3()], ha: [new Vector3(), new Vector3()], tip: [new Vector3(), new Vector3()],
     hip: [new Vector3(), new Vector3()], kn: [new Vector3(), new Vector3()], an: [new Vector3(), new Vector3()], toe: [new Vector3(), new Vector3()],
+    palm: [null, null], fingers: [null, null], grip: [undefined, undefined],
   };
 
   for (let i = 0; i < 2; i++) {
@@ -125,7 +136,11 @@ export function solve(p: Pose): Solved {
       out.el[i].copy(sh).add(new Vector3(0, -DIM.upper, 0).applyQuaternion(aq));
       out.ha[i].copy(out.el[i]).add(new Vector3(0, -DIM.fore, 0).applyQuaternion(aq.multiply(q(X, -(arm.bend ?? 0)))));
     }
-    out.tip[i].copy(out.ha[i]).add(out.ha[i].clone().sub(out.el[i]).normalize().multiplyScalar(DIM.hand));
+    const dirOf = (t?: T3) => (t ? (arm.to ? v(t) : v(t).applyQuaternion(chestQ)).normalize() : null);
+    out.palm[i] = dirOf(arm.palm);
+    out.fingers[i] = dirOf(arm.fingers);
+    out.grip[i] = arm.grip;
+    out.tip[i].copy(out.ha[i]).addScaledVector(out.fingers[i] ?? out.ha[i].clone().sub(out.el[i]).normalize(), DIM.hand);
 
     // ── Leg ──
     const leg = (i === 0 ? p.legL : p.legR) ?? {};
@@ -176,22 +191,51 @@ export function solve(p: Pose): Solved {
     const off = new Vector3(f.x ?? 0, 0, f.z ?? 0);
     for (const pt of all) pt.applyQuaternion(fq).add(off);
     for (const qq of [hipsQ, spineQ, chestQ, headQ]) qq.premultiply(fq);
+    for (const d of [...out.palm, ...out.fingers]) d?.applyQuaternion(fq);
   }
   return out;
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
+/** Numbers that mean "use the default" when left out; every other missing number is zero. */
+export const UNSET = new Set(['grip', 'ground']);
+
 /** Blend two poses field by field (angles and targets alike). */
-export function mix<T>(a: T, b: T, t: number): T {
+export function mix<T>(a: T, b: T, t: number, key = ''): T {
+  if (!UNSET.has(key)) {
+    if (a === undefined && typeof b === 'number') a = 0 as T;
+    if (b === undefined && typeof a === 'number') b = 0 as T;
+  }
   if (a === undefined) return b;
   if (b === undefined) return a;
   if (typeof a === 'number') return lerp(a, b as number, t) as T;
   if (Array.isArray(a)) return a.map((x, i) => lerp(x, (b as number[])[i], t)) as T;
   if (typeof a === 'object' && a !== null) {
     const o: Record<string, unknown> = {};
-    for (const k of new Set([...Object.keys(a), ...Object.keys(b as object)])) o[k] = mix((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], t);
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b as object)])) o[k] = mix((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], t, k);
     return o as T;
   }
   return t < 0.5 ? a : b;
+}
+
+export type LimbKey = 'armL' | 'armR' | 'legL' | 'legR';
+
+/**
+ * A limb of a pose rewritten as an IK target at the place it already is. Angles and targets
+ * can't be blended with each other; two pinned limbs can, and the hand or foot then travels
+ * from one to the other instead of jumping.
+ */
+export function pinLimb(p: Pose, key: LimbKey): Limb | undefined {
+  const l = p[key];
+  if (!l || (l.to && l.pole)) return l;
+  const s = solve({ ...p, frame: undefined, ground: undefined });
+  const i = key.endsWith('L') ? 0 : 1;
+  const t3 = (d: Vector3 | null) => (d ? (d.toArray() as T3) : undefined);
+  const [root, mid, end] = key.startsWith('arm') ? [s.sh[i], s.el[i], s.ha[i]] : [s.hip[i], s.kn[i], s.an[i]];
+  // Bend toward where the elbow / knee is, measured off the straight line so a straight limb keeps a sane pole.
+  const pole = mid.clone().sub(root.clone().lerp(end, 0.5));
+  const bend = pole.lengthSq() > 1e-4 ? t3(pole.normalize()) : undefined;
+  if (l.to) return { ...l, pole: bend };
+  return { to: t3(end), pole: bend, palm: t3(s.palm[i]), fingers: t3(s.fingers[i]), grip: l.grip };
 }

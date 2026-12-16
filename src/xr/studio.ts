@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Figure } from '../avatar/figure';
+import { Figure, IDLE_RATE } from '../avatar/figure';
 import { CommandEars, type Ears } from '../coach/ears';
 import type { Intent } from '../coach/intents';
 import { lineText } from '../coach/lines';
@@ -297,7 +297,7 @@ export class Studio implements Stage {
     this.stations.showGhosts = true;
     const owned = GEAR_IDS.filter((id) => this.profile.gear[id].owned);
     const gear = w.station ? [w.station] : owned;
-    this.figure.play('idle', 0.22);
+    this.figure.play('idle', IDLE_RATE);
     this.run(new Mapping(this, gear, { intro: 'remap', outro: 'remapdone' }), () => {
       this.stations.showGhosts = false;
       this.script = w;
@@ -517,7 +517,7 @@ export class Studio implements Stage {
     } else if (cmd.do !== 'spot' && this.mode !== 'preview') {
       this.placeCoach({ pos: this.coachAt.pos, yaw: yawTo(this.coachAt.pos, this.head) }, true);
     }
-    const rate = { idle: 0.22, wave: 1.1, cheer: 1.3, spot: 0.25, beckon: 0.8 }[cmd.do];
+    const rate = { idle: IDLE_RATE, wave: 1.15, cheer: 1.1, spot: 0.25, beckon: 0.6 }[cmd.do];
     this.figure.play(cmd.do, rate, { snap: moved });
   }
 
@@ -706,6 +706,7 @@ export class Studio implements Stage {
     }
 
     // Coach: animate, and shimmer in when he changes place.
+    this.figure.gaze = this.head;
     this.figure.update(dt);
     if (this.coachFade < 1) {
       this.coachFade = Math.min(1, this.coachFade + dt / 0.45);

@@ -157,3 +157,38 @@ test('between exercises the board previews the next move; untracked mode is pace
   assert.ok(w.log.completed && !stage.said.includes('standtall'));
   for (const s of plan.steps) for (const g of w.log.sets.filter((x) => x.ex === s.ex)) assert.equal(g.amount, s.amount);
 });
+
+// ───────────── Coach animation ─────────────
+import { ANIMS, animFor, defaultCtx, sample } from '../src/avatar/anims';
+import { solve } from '../src/avatar/rig';
+
+test('every animation passes through its keys and never jumps between frames', () => {
+  for (const id of Object.keys(ANIMS)) {
+    const anim = animFor(id, defaultCtx(id.startsWith('incline') ? 45 : 0));
+    for (const [at, pose] of anim.keys) {
+      const a = solve(sample(anim, at)), b = solve(pose);
+      assert.ok(a.ha[1].distanceTo(b.ha[1]) < 1e-6 && a.hips.distanceTo(b.hips) < 1e-6, `${id} misses its key at ${at}`);
+    }
+    const N = 240;
+    let prev = solve(sample(anim, 0));
+    for (let i = 1; i <= N; i++) {
+      const s = solve(sample(anim, i / N));
+      for (const k of ['ha', 'el', 'kn', 'an'] as const) for (const side of [0, 1]) {
+        const d = s[k][side].distanceTo(prev[k][side]);
+        assert.ok(Number.isFinite(d) && d < 0.12, `${id} ${k} jumps ${d.toFixed(3)} m at phase ${(i / N).toFixed(3)}`);
+      }
+      prev = s;
+    }
+  }
+});
+
+test('a wave shows the open palm to the trainee and ends by itself', () => {
+  const wave = ANIMS.wave(defaultCtx());
+  assert.ok(wave.loops, 'the greeting should settle back to idle');
+  for (const ph of [0, 0.25, 0.5, 0.75]) {
+    const s = solve(sample(wave, ph));
+    assert.ok(s.palm[1]!.z > 0.9, 'palm faces forward');
+    assert.ok(s.ha[1].y > s.el[1].y + 0.12 && s.tip[1].y > s.ha[1].y, 'forearm and fingers point up');
+    assert.ok(s.ha[1].y > s.sh[1].y, 'hand above the shoulder');
+  }
+});

@@ -4,13 +4,15 @@ import * as THREE from 'three';
 import { DemoScene } from '@/avatar/demo';
 import { EXERCISE_LIST } from '@/domain/exercises';
 
-/** Developer contact sheet: every exercise pose at one phase. /sheet?phase=0.5&ids=squat,curl&az=90 */
+/** Developer contact sheet: every exercise pose at one phase, /sheet?phase=0.5&ids=squat,curl&az=90, or one move as a film strip, /sheet?ids=burpee&strip=12. Add &human for the coach model. */
 export default function Sheet() {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const q = new URLSearchParams(location.search);
     const phase = Number(q.get('phase') ?? 0.5);
-    const ids = q.get('ids')?.split(',') ?? [...EXERCISE_LIST.map((e) => e.id), 'idle', 'spot', 'wave', 'cheer', 'beckon'];
+    const strip = Number(q.get('strip') ?? 0);
+    let ids = q.get('ids')?.split(',') ?? [...EXERCISE_LIST.map((e) => e.id), 'idle', 'spot', 'wave', 'cheer', 'beckon'];
+    if (strip) ids = Array.from({ length: strip }, () => ids[0]);
     const cols = Number(q.get('cols') ?? Math.ceil(Math.sqrt(ids.length * 1.4)));
     const rows = Math.ceil(ids.length / cols);
     const cell = Number(q.get('cell') ?? 300);
@@ -21,13 +23,13 @@ export default function Sheet() {
     renderer.setScissorTest(true);
     renderer.setClearColor(0x0b0e14);
     const human = q.has('human');
-    const demos = ids.map((id) => {
+    const demos = ids.map((id, n) => {
       const demo = new DemoScene(human ? { human: `${process.env.NEXT_PUBLIC_BASE_PATH ?? ''}/models/coach.glb` } : {});
       demo.orbit = 0;
       demo.set(id);
       if (q.get('az')) (demo as unknown as { az: number }).az = (Number(q.get('az')) * Math.PI) / 180;
       demo.figure.rate = 0;
-      demo.figure.phase = phase;
+      demo.figure.phase = strip ? n / strip : phase;
       demo.update(1);
       return demo;
     });
@@ -40,7 +42,7 @@ export default function Sheet() {
     });
     draw();
     const labels = document.getElementById('labels')!;
-    labels.innerHTML = ids.map((id, i) => `<span style="position:absolute;left:${(i % cols) * cell + 6}px;top:${Math.floor(i / cols) * cell + 4}px;font:12px monospace;color:#9fb">${id}</span>`).join('');
+    labels.innerHTML = ids.map((id, i) => `<span style="position:absolute;left:${(i % cols) * cell + 6}px;top:${Math.floor(i / cols) * cell + 4}px;font:12px monospace;color:#9fb">${strip ? `${id} ${(i / strip).toFixed(2)}` : id}</span>`).join('');
     // The human model loads asynchronously: draw again once it is in.
     setTimeout(() => (draw(), (document.title = 'sheet-ready')), human ? 6000 : 0);
     return () => renderer.dispose();

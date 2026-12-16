@@ -4,6 +4,11 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { Solved } from './rig';
 
 const X = new THREE.Vector3(1, 0, 0);
+/** How far a forearm can turn the palm either way from neutral. */
+const PRONATION = 1.75;
+const RELAXED = 0.2;
+/** Fingers and how much of a loose curl each takes (a relaxed hand closes toward the little finger). */
+const FINGERS: [string, number][] = [['Index', 0.75], ['Middle', 0.95], ['Ring', 1.1], ['Pinky', 1.25]];
 type Side = 'Left' | 'Right';
 
 interface Rest {
@@ -39,7 +44,6 @@ export class HumanBody {
   private world = new Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>();
   private mats: { m: THREE.Material; cutout: boolean }[] = [];
   private hipsOffset = new THREE.Vector3();
-  private curl = 0;
 
   async load(url: string) {
     const loader = new GLTFLoader();
@@ -79,11 +83,6 @@ export class HumanBody {
     for (const { m, cutout } of this.mats) (m.transparent = o < 1), (m.opacity = o), (m.depthWrite = o >= 1 || cutout);
   }
 
-  /** Curl the fingers round a dumbbell handle (0 open .. 1 closed). */
-  setGrip(v: number) {
-    this.curl = v;
-  }
-
   private set(name: string, q: THREE.Quaternion, p?: THREE.Vector3) {
     const r = this.rest.get(name);
     if (!r) return;
@@ -102,11 +101,13 @@ export class HumanBody {
     return delta.clone().multiply(this.rest.get(name)!.q);
   }
 
-  /** Aim one limb segment from `a` to `b`, hinging about `hinge`. */
-  private aim(name: string, child: string, a: THREE.Vector3, b: THREE.Vector3, hinge: THREE.Vector3, restHinge: THREE.Vector3): THREE.Quaternion {
+  /** Aim one limb segment from `a` to `b`, hinging about `hinge`, then roll it about its own length. */
+  private aim(name: string, child: string, a: THREE.Vector3, b: THREE.Vector3, hinge: THREE.Vector3, restHinge: THREE.Vector3, roll = 0): THREE.Quaternion {
     const r = this.rest.get(name)!;
     const restDir = this.rest.get(child)!.p.clone().sub(r.p);
-    const delta = frame(b.clone().sub(a), hinge).multiply(frame(restDir, restHinge).invert());
+    const dir = b.clone().sub(a);
+    const delta = frame(dir, hinge).multiply(frame(restDir, restHinge).invert());
+    if (roll) delta.premultiply(new THREE.Quaternion().setFromAxisAngle(dir.normalize(), roll));
     this.set(name, delta.clone().multiply(r.q), a);
     return delta;
   }
@@ -147,23 +148,47 @@ export class HumanBody {
       const armRest = new THREE.Vector3(sg, 0, 0), armHinge = new THREE.Vector3(0, -sg, 0);
       const ah = this.hinge(s.sh[i], s.el[i], s.ha[i], armRest, armHinge, s.chestQ);
       this.aim(`${side}Arm`, `${side}ForeArm`, s.sh[i], s.el[i], ah, armHinge);
-      const fore = this.aim(`${side}ForeArm`, `${side}Hand`, s.el[i], s.ha[i], ah, armHinge);
-      this.set(`${side}Hand`, this.turned(`${side}Hand`, fore), s.ha[i]);
-      // Fingers.
-      if (this.curl > 0) {
-        const hand = this.world.get(`${side}Hand`)!.q;
-        const axis = new THREE.Vector3(0, 0, -sg).applyQuaternion(fore); // knuckle axis in the T-pose
-        for (const f of ['Index', 'Middle', 'Ring', 'Pinky']) {
-          let acc = hand;
-          for (let k = 1; k <= 3; k++) {
-            const name = `${side}Hand${f}${k}`;
-            const r = this.rest.get(name);
-            if (!r) break;
-            const bend = new THREE.Quaternion().setFromAxisAngle(axis, -sg * this.curl * 1.15 * k);
-            acc = bend.multiply(fore).multiply(r.q);
-            this.set(name, acc);
-          }
+      // Hand. Its natural roll follows the elbow's bend plane (palm in, thumb forward when the arm hangs).
+      // A pose can ask for a palm / finger direction: the forearm turns (pronation) as far as a real
+      // one can and takes half of that along its length, the wrist does the rest.
+      const fore = s.ha[i].clone().sub(s.el[i]).normalize();
+      const natural = ah.clone().multiplyScalar(sg).addScaledVector(fore, -sg * ah.dot(fore)).normalize();
+      const fingers = s.fingers[i] ?? fore;
+      const swing = new THREE.Quaternion().setFromUnitVectors(fingers, fore);
+      let twist = 0;
+      if (s.palm[i]) {
+        const want = s.palm[i]!.clone().applyQuaternion(swing);
+        want.addScaledVector(fore, -want.dot(fore));
+        if (want.lengthSq() > 1e-4) {
+          want.normalize();
+          twist = Math.atan2(new THREE.Vector3().crossVectors(natural, want).dot(fore), natural.dot(want));
+          twist = THREE.MathUtils.clamp(twist, -PRONATION, PRONATION);
         }
+      }
+      this.aim(`${side}ForeArm`, `${side}Hand`, s.el[i], s.ha[i], ah, armHinge, twist * 0.5);
+      const palm = natural.applyAxisAngle(fore, twist).applyQuaternion(swing.invert());
+      const hand = frame(fingers, palm).multiply(frame(new THREE.Vector3(sg, 0, 0), new THREE.Vector3(0, -1, 0)).invert());
+      this.set(`${side}Hand`, this.turned(`${side}Hand`, hand), s.ha[i]);
+      // Fingers: never dead flat. Relaxed they curl a little, more toward the little finger.
+      const curl = THREE.MathUtils.clamp(s.grip[i] ?? RELAXED, 0, 1);
+      const knuckle = new THREE.Vector3(0, 0, -sg).applyQuaternion(hand);
+      FINGERS.forEach(([f, loose]) => {
+        const amount = curl * THREE.MathUtils.lerp(loose, 1, curl);
+        for (let k = 1; k <= 3; k++) {
+          const name = `${side}Hand${f}${k}`;
+          if (!this.rest.has(name)) break;
+          const bend = new THREE.Quaternion().setFromAxisAngle(knuckle, -sg * amount * 1.15 * k);
+          this.set(name, bend.multiply(hand).multiply(this.rest.get(name)!.q));
+        }
+      });
+      // Thumb: swings across the palm, then folds over the fingers.
+      const across = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0).applyQuaternion(hand), -curl * 0.7);
+      const foldAxis = new THREE.Vector3(0, 1, 0).applyQuaternion(hand);
+      for (let k = 1; k <= 3; k++) {
+        const name = `${side}HandThumb${k}`;
+        if (!this.rest.has(name)) break;
+        const fold = new THREE.Quaternion().setFromAxisAngle(foldAxis, sg * curl * 0.45 * (k - 1));
+        this.set(name, fold.multiply(across).multiply(hand).multiply(this.rest.get(name)!.q));
       }
       // Leg: knee folds backward, hinge +X.
       const legRest = new THREE.Vector3(0, -1, 0);

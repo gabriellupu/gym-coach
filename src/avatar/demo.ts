@@ -20,6 +20,8 @@ export class DemoScene {
   private az = 0;
   /** Extra slow orbit so the move reads in 3D. */
   orbit = 0.22;
+  /** Below 1 moves the camera in: tighter framing when the figure is the whole picture. */
+  zoom = 1;
   private t = 0;
   ex = '';
 
@@ -71,7 +73,7 @@ export class DemoScene {
     this.figure.update(dt);
     const a = this.az + Math.sin(this.t * 0.35) * this.orbit;
     const el = 0.2;
-    const d = this.dist * (aspect < 1 ? 1 / aspect : 1);
+    const d = this.dist * this.zoom * (aspect < 1 ? 1 / aspect : 1);
     this.camera.aspect = aspect;
     this.camera.position.set(this.target.x + Math.sin(a) * Math.cos(el) * d, this.target.y + Math.sin(el) * d, this.target.z + Math.cos(a) * Math.cos(el) * d);
     this.camera.lookAt(this.target);

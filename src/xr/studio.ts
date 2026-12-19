@@ -1,6 +1,7 @@
 import * as THREE from 'three';
+import { DemoScene } from '../avatar/demo';
 import { Figure, IDLE_RATE } from '../avatar/figure';
-import { CommandEars, type Ears } from '../coach/ears';
+import { CommandEars, type Ears, type EarsState } from '../coach/ears';
 import type { Intent } from '../coach/intents';
 import { lineText } from '../coach/lines';
 import { Mapping } from '../coach/mapping';
@@ -14,20 +15,30 @@ import { saveProfile, weekGoal, type Profile } from '../domain/profile';
 import type { GearId, Placement } from '../domain/types';
 import type { BodyState, V3 } from '../motion/body';
 import { simulateBody } from '../motion/sim';
-import { Board, BOARD_H, BOARD_W } from './board';
+import { Board } from './board';
 import { Stations } from './stations';
 
 /**
  * mr / vr: the full experience in a headset. preview: the same scene on a flat screen with a
- * simulated trainee. screen: audio coach plus the board only — for display glasses (Xreal),
- * phones and tablets, where there is no room tracking, no instructor and no mapping.
+ * simulated trainee. screen: no room, no tracking, no mapping — the coach alone, doing each move
+ * with you in time with his count, for phones, tablets and display glasses (Xreal).
  */
 export type Mode = 'mr' | 'vr' | 'preview' | 'screen';
+
+/** What the page draws over the canvas in screen mode. */
+export interface ScreenHud {
+  view: HudView;
+  caption: string;
+  heard: string;
+  ears: EarsState;
+}
 type Spot = { pos: THREE.Vector3; yaw: number };
 type AnchorX = XRAnchor & { requestPersistentHandle?: () => Promise<string> };
 type SessionX = XRSession & { restorePersistentAnchor?: (h: string) => Promise<XRAnchor>; deletePersistentAnchor?: (h: string) => Promise<void> };
 
 const UP = new THREE.Vector3(0, 1, 0);
+/** Screen mode: the share of a wide / tall display the coach gets. Mirrored by .hud in globals.css. */
+const SOLO = { wide: 0.56, tall: 0.52 };
 const yawTo = (from: THREE.Vector3, to: THREE.Vector3) => Math.atan2(to.x - from.x, to.z - from.z);
 
 /**
@@ -38,6 +49,8 @@ export class Studio implements Stage {
   mode: Mode = 'preview';
   onExit: () => void = () => {};
   onProfile: (p: Profile) => void = () => {};
+  /** Screen mode: called whenever what the overlay should show changes. */
+  onHud: (h: ScreenHud) => void = () => {};
   /** Test/preview hooks. */
   debug = { view: null as HudView | null, captions: [] as string[], heard: [] as string[], ears: 'off', anchor: 'none' };
 
@@ -88,6 +101,9 @@ export class Studio implements Stage {
   private pokeAt = 0;
   private lastCoach: CoachCmd = { do: 'idle' };
   private wakeLock: { release(): Promise<void> } | null = null;
+  /** Screen mode: the coach alone, doing the move, filling the display. */
+  private solo: DemoScene | null = null;
+  private hud = { caption: '', captionUntil: 0, heard: '', heardUntil: 0, ears: 'off' as EarsState, key: '' };
   private look = { yaw: 0, pitch: -0.12 };
   private simT = 0;
   private disposed = false;
@@ -149,6 +165,8 @@ export class Studio implements Stage {
       this.voice.onCaption = (text, s) => {
         this.said = { text: text.toLowerCase(), until: this.time + s };
         this.board.setCaption(text, s);
+        this.hud.caption = text;
+        this.hud.captionUntil = this.time + s;
         this.debug.captions.push(text);
       };
       this.beeper = new Beeper(this.audio, out);
@@ -172,7 +190,13 @@ export class Studio implements Stage {
     this.stations.passthrough = mode === 'mr';
     const room = mode !== 'screen';
     this.env.visible = mode === 'vr' || mode === 'preview';
-    this.figure.group.visible = this.stations.root.visible = room;
+    this.figure.group.visible = this.stations.root.visible = this.board.group.visible = room;
+    if (!room) {
+      this.solo ??= new DemoScene({ human: `${this.base}/models/coach.glb` });
+      this.solo.scene.background = null;
+      this.solo.zoom = 0.88;
+      this.hud.key = '';
+    }
     // Pure black is see-through on additive display glasses.
     this.renderer.setClearColor(mode === 'screen' ? 0x000000 : 0x0b0e14, mode === 'mr' ? 0 : 1);
     this.boardSnap = true;
@@ -185,7 +209,7 @@ export class Studio implements Stage {
     if (this.profile.settings.mic && !this.ears) {
       const ears = new CommandEars(this.base);
       this.ears = ears;
-      ears.onState = (s) => (this.board.setEars(s), (this.debug.ears = s), (s === 'denied' || s === 'unavailable') && this.say('nomic'));
+      ears.onState = (s) => (this.board.setEars(s), (this.hud.ears = s), (this.debug.ears = s), (s === 'denied' || s === 'unavailable') && this.say('nomic'));
       ears.onIntent = (intent, heard) => this.onHeard(intent, heard);
       void ears.start(this.audio);
     }
@@ -201,8 +225,9 @@ export class Studio implements Stage {
     this.ears = null;
     void this.wakeLock?.release().catch(() => {});
     this.wakeLock = null;
-    this.figure.group.visible = this.stations.root.visible = true;
+    this.figure.group.visible = this.stations.root.visible = this.board.group.visible = true;
     this.renderer.setClearColor(0x0b0e14, 1);
+    this.resize();
     this.boardSnap = true;
     this.mode = 'preview';
     this.stations.passthrough = false;
@@ -334,6 +359,8 @@ export class Studio implements Stage {
     // The mic can pick up the coach himself ("say, I'm ready…"): ignore our own words.
     if (this.time < this.said.until && this.said.text.includes(heard.toLowerCase())) return;
     this.board.setHeard(heard);
+    this.hud.heard = heard;
+    this.hud.heardUntil = this.time + 2.2;
     this.debug.heard.push(`${heard} → ${intent}`);
     this.beeper?.play('heard');
     this.intent(intent);
@@ -359,6 +386,8 @@ export class Studio implements Stage {
     const text = opts?.caption ?? list.map(lineText).join(' ');
     const d = list.reduce((s, id) => s + 0.35 + lineText(id).split(/\s+/).length * 0.3, 0);
     this.board.setCaption(text, d + 1);
+    this.hud.caption = text;
+    this.hud.captionUntil = this.time + d + 1;
     this.debug.captions.push(text);
     return d;
   }
@@ -657,10 +686,10 @@ export class Studio implements Stage {
         drag.x = ev.clientX;
         drag.y = ev.clientY;
       }
-      this.board.hover([this.board.hit(ray(ev))?.intent ?? null], 1);
+      if (this.mode !== 'screen') this.board.hover([this.board.hit(ray(ev))?.intent ?? null], 1);
     };
     const up = (ev: PointerEvent) => {
-      if (this.session || (drag?.moved && this.mode !== 'screen')) return;
+      if (this.session || drag?.moved || this.mode === 'screen') return;
       const hit = this.board.hit(ray(ev));
       if (hit) this.intent(hit.intent);
       else if (this.script) this.script.onPoint(this.previewPoint());
@@ -715,24 +744,53 @@ export class Studio implements Stage {
       this.figure.group.scale.set(0.9 + 0.1 * k, 0.6 + 0.4 * k, 0.9 + 0.1 * k);
     }
 
+    if (this.mode === 'screen') return this.drawSolo(dt);
     this.stations.update(dt, this.head);
-    if (this.mode === 'screen') this.fitBoard();
-    else this.placeBoard(dt);
+    this.placeBoard(dt);
     this.board.update(dt, this.renderer);
     this.updateConfetti(dt);
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Screen-and-audio mode: the board alone, filling the display. */
-  private fitBoard() {
-    const h = BOARD_H + 0.19, w = BOARD_W + 0.04;
-    const t = Math.tan((this.camera.fov * Math.PI) / 360);
-    const d = Math.max(h / 2 / t, w / 2 / (t * this.camera.aspect)) * 1.03;
-    this.board.group.position.set(0, 0, 0);
-    this.board.group.quaternion.identity();
-    this.board.group.scale.setScalar(1);
-    this.camera.position.set(0, -0.08, d);
-    this.camera.rotation.set(0, 0, 0);
+  /**
+   * Screen-and-audio mode: no room, just the coach doing the current move, big, with the page's
+   * own overlay for the numbers. When he is pacing a set he moves in time with his count, so the
+   * trainee can simply mirror him: each rep ends on the number.
+   */
+  private drawSolo(dt: number) {
+    const demo = this.solo!, v = this.view, f = demo.figure;
+    const gesture = this.lastCoach.do === 'wave' || this.lastCoach.do === 'cheer' ? this.lastCoach.do : 'idle';
+    const id = v.ex && v.mode !== 'hub' && v.mode !== 'summary' ? v.ex : gesture;
+    const e = EXERCISES[id];
+    if (id !== demo.ex) {
+      demo.set(id);
+      if (!e) f.rate = { idle: IDLE_RATE, wave: 1.15, cheer: 1.1 }[gesture];
+    }
+    if (e) {
+      if (v.mode === 'work' && v.beat !== undefined) (f.rate = 0), (f.phase = v.beat % 1);
+      else if (v.mode === 'paused') f.rate = 0;
+      else if (v.mode === 'countdown' || (v.mode === 'rest' && !v.demoLabel)) {
+        // Get set, or resting between sets: ease into the start position and hold it.
+        f.rate = 0;
+        f.phase += ((f.phase > 0.5 ? 0.9999 : 0) - f.phase) * (1 - Math.exp(-dt * 6));
+      } else f.rate = 1 / e.tempo;
+    }
+    f.gaze = demo.camera.position;
+
+    // The coach takes the top of a tall screen, the left of a wide one; the overlay has the rest.
+    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight;
+    const tall = h > w;
+    const vw = tall ? w : w * SOLO.wide, vh = tall ? h * SOLO.tall : h;
+    demo.update(dt, vw / vh);
+    this.renderer.setViewport(0, h - vh, vw, vh);
+    this.renderer.render(demo.scene, demo.camera);
+
+    const cap = this.time < this.hud.captionUntil ? this.hud.caption : '';
+    const heard = this.time < this.hud.heardUntil ? this.hud.heard : '';
+    const key = [v.mode, v.title, v.sub, v.big, v.unit, Math.round((v.progress ?? -1) * 200), v.set?.join(), v.step?.join(), v.hint, v.next, v.demoLabel, v.buttons.join(), v.stats?.map((s) => s.label + s.value).join(), cap, heard, this.hud.ears].join('|');
+    if (key === this.hud.key) return;
+    this.hud.key = key;
+    this.onHud({ view: v, caption: cap, heard, ears: this.hud.ears });
   }
 
   /** The board stays beside the coach, or drifts into view when you're on the bench, the floor or the move. */

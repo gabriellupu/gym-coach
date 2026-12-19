@@ -3,18 +3,13 @@ import { DemoScene } from '../avatar/demo';
 import type { Ctx } from '../avatar/anims';
 import type { EarsState } from '../coach/ears';
 import type { Intent } from '../coach/intents';
-import type { HudView } from '../coach/script';
+import { MODE_TAG, buttonLabel, type HudView } from '../coach/script';
 
 const W = 1280, H = 720;
 export const BOARD_W = 1.3, BOARD_H = (BOARD_W * H) / W;
 const DEMO = { x: 28, y: 28, s: 520 }; // demo viewport on the canvas, px
 const FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
 const COL = { bg: 'rgba(11,14,20,0.9)', line: 'rgba(120,140,170,0.28)', text: '#eef2f8', dim: '#94a0b4', teal: '#4de2c5', amber: '#ffb454', pink: '#ff7a9c' };
-
-const LABEL: Record<Intent, string> = {
-  ready: "I'M READY", break: 'BREAK', skip: 'SKIP', done: 'DONE', stop: 'END', repeat: 'SHOW ME', easier: 'EASIER', harder: 'HARDER',
-  status: 'STATUS', start: 'START WORKOUT', map: 'MAP MY GYM', place: 'HERE',
-};
 
 interface Button {
   intent: Intent;
@@ -110,7 +105,7 @@ export class Board {
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
       mesh.position.set((i - (n - 1) / 2) * (bw + gap), -BOARD_H / 2 - bh / 2 - 0.03, 0.01);
       mesh.renderOrder = 12;
-      const label = intent === 'map' && v.mode !== 'hub' && v.mode !== 'summary' ? 'RE-MAP' : intent === 'stop' && (v.mode === 'hub' || v.mode === 'summary') ? 'EXIT' : intent === 'done' && v.mode === 'mapping' ? 'FINISH' : intent === 'ready' && v.mode === 'rest' ? 'SKIP REST' : LABEL[intent];
+      const label = buttonLabel(intent, v.mode);
       const b: Button = { intent, mesh, ctx: c.getContext('2d')!, tex, hover: -1, label };
       this.buttons.push(b);
       this.group.add(mesh);
@@ -229,7 +224,7 @@ export class Board {
     g.textAlign = 'left';
     g.fillStyle = COL.teal;
     g.font = `700 30px ${FONT}`;
-    const tag = { hub: 'GYM COACH', brief: "TODAY'S SESSION", goto: 'ON THE MOVE', demo: 'WATCH', ready: 'YOUR TURN', countdown: 'GET SET', work: 'WORK', rest: 'REST', paused: 'PAUSED', summary: 'DONE', mapping: 'GYM SET-UP' }[v.mode];
+    const tag = MODE_TAG[v.mode];
     g.fillText(tag + (v.step ? `   ${v.step[0]} / ${v.step[1]}` : ''), x0, 76);
     if (v.set) {
       g.textAlign = 'right';

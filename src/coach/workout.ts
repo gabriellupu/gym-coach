@@ -361,6 +361,7 @@ export class Workout extends Script {
         unit: `of ${step.amount}`,
         progress: count / step.amount,
         depth: counter?.depth,
+        beat: counter ? undefined : Math.min(1, Math.max(0, 1 - (nextBeat - this.t) / e.tempo)),
         set: [set, step.sets],
         hint: side ?? (counter ? undefined : 'Follow the count'),
       });

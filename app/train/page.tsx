@@ -3,7 +3,8 @@ import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { preloadEars } from '@/coach/ears';
 import { loadProfile } from '@/domain/profile';
-import type { Mode, Studio } from '@/xr/studio';
+import type { Mode, ScreenHud, Studio } from '@/xr/studio';
+import { Hud } from './Hud';
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? '';
 
@@ -14,6 +15,7 @@ export default function Train() {
   const [mode, setMode] = useState<Mode | null>(null);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
+  const [hud, setHud] = useState<ScreenHud | null>(null);
   const [ears, setEars] = useState<'loading' | 'ready' | 'off'>('loading');
 
   useEffect(() => {
@@ -23,6 +25,7 @@ export default function Train() {
       if (dead || !canvas.current) return;
       const s = new Studio(canvas.current, profile, BASE);
       s.onExit = () => setMode(null);
+      s.onHud = setHud;
       studio.current = s;
       (window as unknown as { __studio: Studio }).__studio = s;
       setLoaded(true);
@@ -70,7 +73,7 @@ export default function Train() {
               </button>
               <button className="btn big" disabled={!loaded} onClick={() => enter('screen')}>
                 Screen &amp; audio
-                <small>Xreal glasses, phone or tablet — the coach’s voice and the exercise board, no room tracking</small>
+                <small>Phone, tablet or Xreal glasses — the coach does every move with you and counts you through it</small>
               </button>
               <button className="btn big" disabled={!loaded} onClick={() => enter('preview')}>
                 Preview on this screen
@@ -87,6 +90,7 @@ export default function Train() {
           </div>
         </div>
       )}
+      {mode === 'screen' && hud && <Hud hud={hud} onIntent={(i) => studio.current?.intent(i)} />}
       {(mode === 'preview' || mode === 'screen') && (
         <button className="btn small leave" onClick={() => studio.current?.exit()}>
           Exit

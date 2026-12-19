@@ -15,6 +15,8 @@ export interface HudView {
   progress?: number;
   /** 0..1 live range-of-motion gauge. */
   depth?: number;
+  /** 0..1 through the current rep while the coach is pacing the set, so a demo can move in time with his count. */
+  beat?: number;
   set?: [number, number];
   step?: [number, number];
   next?: string;
@@ -26,6 +28,25 @@ export interface HudView {
   stats?: { label: string; value: string }[];
   /** Buttons to show, in order. */
   buttons: Intent[];
+}
+
+/** The eyebrow over each view. */
+export const MODE_TAG: Record<HudView['mode'], string> = {
+  hub: 'GYM COACH', brief: "TODAY'S SESSION", goto: 'ON THE MOVE', demo: 'WATCH', ready: 'YOUR TURN', countdown: 'GET SET',
+  work: 'WORK', rest: 'REST', paused: 'PAUSED', summary: 'DONE', mapping: 'GYM SET-UP',
+};
+const LABEL: Record<Intent, string> = {
+  ready: "I'M READY", break: 'BREAK', skip: 'SKIP', done: 'DONE', stop: 'END', repeat: 'SHOW ME', easier: 'EASIER', harder: 'HARDER',
+  status: 'STATUS', start: 'START WORKOUT', map: 'MAP MY GYM', place: 'HERE',
+};
+/** What a button says: the same intent reads differently depending on where you are. */
+export function buttonLabel(intent: Intent, mode: HudView['mode']): string {
+  const idle = mode === 'hub' || mode === 'summary';
+  if (intent === 'map' && !idle) return 'RE-MAP';
+  if (intent === 'stop' && idle) return 'EXIT';
+  if (intent === 'done' && mode === 'mapping') return 'FINISH';
+  if (intent === 'ready' && mode === 'rest') return 'SKIP REST';
+  return LABEL[intent];
 }
 
 export type CoachCmd =

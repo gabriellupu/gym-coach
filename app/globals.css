@@ -98,7 +98,48 @@ em { font-style: normal; color: var(--teal); }
 .gate { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(8, 10, 15, 0.72); backdrop-filter: blur(10px); padding: 20px; overflow: auto; }
 .gatecard { max-width: 520px; width: 100%; padding: 32px; }
 .gatecard h1 { font-size: 36px; letter-spacing: -0.02em; }
-.leave { position: absolute; top: 16px; right: 16px; }
+.leave { position: absolute; top: 16px; right: 16px; z-index: 3; }
+/* Screen & audio mode. The coach is drawn in the left 56% of a wide screen / the top 52% of a tall one (SOLO in studio.ts). */
+.hud { position: absolute; inset: 0; display: grid; grid-template-columns: 56fr 44fr; pointer-events: none; }
+.hudstage { position: relative; }
+.hudnext, .hudmic { position: absolute; left: 16px; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; background: rgba(20, 25, 35, 0.8); border: 1px solid var(--line); }
+.hudnext { bottom: 16px; color: var(--amber); text-transform: uppercase; }
+.hudmic { top: 16px; color: var(--dim); }
+.hudmic::before { content: '●'; margin-right: 7px; font-size: 10px; vertical-align: 1px; }
+.hudmic.on { color: var(--teal); } .hudmic.wait { color: var(--amber); } .hudmic.bad { color: var(--pink); }
+.hudpanel { display: flex; flex-direction: column; justify-content: center; gap: clamp(8px, 1.8vh, 18px); padding: clamp(16px, 3vmin, 40px); padding-top: 64px; min-width: 0; min-height: 0; pointer-events: auto; }
+.hudhead { display: flex; justify-content: space-between; gap: 12px; color: var(--teal); font-weight: 700; letter-spacing: 0.12em; font-size: clamp(12px, 1.9vmin, 16px); }
+.hudhead b { color: var(--dim); font-weight: 600; margin-left: 6px; }
+.hudset { color: var(--amber); }
+.hud.paused .hudhead { color: var(--amber); }
+.hudpanel h1 { font-size: clamp(26px, 5.4vmin, 54px); line-height: 1.05; letter-spacing: -0.02em; }
+.hudsub { color: var(--dim); font-size: clamp(15px, 2.6vmin, 22px); font-weight: 500; }
+.hudcount { display: flex; align-items: center; gap: clamp(14px, 3vmin, 28px); }
+.hudring { position: relative; flex: none; width: clamp(104px, 24vmin, 220px); aspect-ratio: 1; display: grid; place-items: center; }
+.hudring svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.hudring circle { fill: none; stroke: rgba(120, 140, 170, 0.2); stroke-width: 8; }
+.hudring circle.on { stroke: var(--teal); stroke-linecap: round; transition: stroke-dashoffset 0.25s linear; }
+.hud.rest .hudring circle.on { stroke: var(--amber); }
+.hudring strong { font-size: clamp(50px, 12.5vmin, 116px); font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.hudring strong.pop { animation: hudpop 0.32s ease-out; }
+.hudring strong.long { font-size: clamp(28px, 6.4vmin, 58px); }
+@keyframes hudpop { from { transform: scale(1.22); color: var(--teal); } }
+.hudmeta { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--dim); font-size: clamp(15px, 2.6vmin, 22px); font-weight: 600; }
+.hudmeta em, .hudhint { color: var(--amber); font-weight: 600; }
+.hudhint { font-size: clamp(14px, 2.4vmin, 20px); }
+.hudstats { margin: 0; display: flex; flex-direction: column; }
+.hudstats div { display: flex; justify-content: space-between; gap: 16px; padding: clamp(6px, 1.3vmin, 12px) 0; border-bottom: 1px solid var(--line); font-size: clamp(15px, 2.6vmin, 22px); }
+.hudstats dt { color: var(--dim); } .hudstats dd { margin: 0; font-weight: 700; text-align: right; }
+.hudcap { min-height: 4.05em; font-size: clamp(15px, 2.5vmin, 21px); line-height: 1.35; color: #c3ccdb; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.hudbtns { display: flex; flex-wrap: wrap; gap: 10px; }
+.hudbtns .btn { flex: 1 1 0; min-width: 70px; min-height: 52px; padding: 12px 8px; font-size: clamp(13px, 2.1vmin, 17px); letter-spacing: 0.04em; white-space: nowrap; }
+.hudbtns .btn.danger { color: var(--pink); border-color: rgba(255, 122, 156, 0.5); flex-grow: 0; }
+@media (orientation: portrait) {
+  .hud { grid-template-columns: none; grid-template-rows: 52fr 48fr; }
+  .hudpanel { justify-content: flex-start; padding-top: 6px; padding-bottom: max(14px, env(safe-area-inset-bottom)); overflow: hidden; }
+  .hudcap { margin-top: auto; }
+}
+@media (prefers-reduced-motion: reduce) { .hudring strong.pop { animation: none; } }
 @media (max-width: 860px) {
   .hero, .grid2, .library, .gear { grid-template-columns: 1fr; }
   .top nav { overflow-x: auto; }
